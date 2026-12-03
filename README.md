@@ -1,151 +1,106 @@
-# T5-Lev: Dynamic Error-Correction Enhanced Speech Translation
+# T5-Lev: Correcting ASR Errors Before They Reach Translation
 
-> Undergraduate thesis project — Shanghai Normal University, School of Business
-> Author: Jinjia Yin (印晋佳) · Advisor: Liu Yuan · April 2025
+Speech recognition errors don't stay local: a misheard word ("ware" instead of "way") is passed on to every system built on top of the transcript. This project fine-tunes a **T5** model to correct English ASR output, then measures the effect in two places:
 
-A joint optimization pipeline that corrects Automatic Speech Recognition (ASR)
-errors before they propagate into machine translation. The core contribution
-is **T5-Lev**, an error-correction module that combines a fine-tuned **T5**
-text-generation model with **Levenshtein-distance-based similarity scoring**
-to distinguish real ASR mistakes (misspellings, homophone confusions) from
-harmless variation, then repairs them — producing cleaner, more readable
-input for downstream translation.
+- on the transcript itself (WER, CER), and
+- on a downstream English→Chinese translation (METEOR).
 
-## Overview
+> Undergraduate thesis project, Shanghai Normal University (2025), by Jinjia Yin, advised by Liu Yuan.
 
-Speech recognition systems frequently produce errors due to accents,
-background noise, and speaking rate. These errors don't just hurt ASR
-readability — they compound and degrade the quality of any translation
-built on top of them. This project addresses that problem with a four-stage
-pipeline:
+## Results at a glance
 
-```
-Audio → ASR (Wav2Vec2) → T5-Lev Error Correction → Translation (MarianMT) → Evaluation
-```
+CoVoST English→Chinese, 2,910 held-out test utterances:
 
-1. **ASR** — `facebook/wav2vec2-large-960h` transcribes English speech to text.
-2. **T5-Lev correction** — a fine-tuned T5 model rewrites the ASR output,
-   guided by a Levenshtein-similarity filter that flags likely real errors
-   (0.75 < similarity < 1, excluding simple suffix variants like `-ing`/`-ed`/`-s`)
-   so the model learns to fix genuine mistakes without over-correcting.
-3. **Translation** — `Helsinki-NLP/opus-mt-en-zh` (MarianMT) translates the
-   corrected English text into Chinese, with punctuation normalization.
-4. **Evaluation** — WER and CER measure ASR/correction quality; METEOR
-   measures translation quality (chosen over BLEU because it better handles
-   Chinese synonymy and flexible word order).
-
-## Results
-
-Evaluated on 2,910 test samples from the CoVoST (Common Voice-based Speech
-Translation) dataset:
-
-| Metric | Original ASR | After T5-Lev Correction | Improvement |
+| Metric | Raw ASR (wav2vec2) | After T5 correction | Change |
 |---|---|---|---|
-| WER  | 0.2955 | 0.1716 | **−41.2%** |
-| CER  | 0.0935 | 0.0746 | −20.2% |
-| METEOR (translation) | 0.4129 | 0.4461 | +8.0% |
+| WER ↓ | 0.2955 | 0.1716 | **−41.2%** |
+| CER ↓ | 0.0935 | 0.0746 | −20.2% |
+| Translation METEOR ↑ | 0.4129 | 0.4461 | **+8.0%** |
 
-Example correction:
+**Takeaway.** Correction removes about 40% of word errors, but the translation gain is much smaller (+8%). Better transcripts help the downstream task, though not one-for-one. This is the reason the project measures downstream quality and doesn't stop at WER.
 
-| | Text |
-|---|---|
-| Original ASR | `there is only one ware to learn the alchemist answered` |
-| T5-Lev corrected | `"there is only one way to learn," the alchemist answered.` |
-| Reference | `"there is only one way to learn," the alchemist answered.` |
-| Translation METEOR | 0.0625 → **0.6310** |
+Example of a single sentence where correction matters a lot:
 
-## Repository Structure
+| | Text | Translation METEOR |
+|---|---|---|
+| Raw ASR | `there is only one ware to learn the alchemist answered` | 0.0625 |
+| Corrected | `"there is only one way to learn," the alchemist answered.` | **0.6310** |
+| Reference | `"there is only one way to learn," the alchemist answered.` | — |
 
-```
-.
-├── README.md
-├── notebook/
-│   └── asr_correction_translation_pipeline.ipynb   # full pipeline, runnable end-to-end
-├── thesis/
-│   └── thesis.pdf                                  # full write-up (methodology, related work, references)
-└── data/                                            # not included — see Dataset section
-```
-
-## Dataset
-
-Experiments use a 1/20 subset of **[CoVoST](https://github.com/facebookresearch/covost)**
-(English → Chinese), split 80/20 into train/test:
-
-| Split | Duration (h) | Utterances | English words | Chinese chars |
-|---|---|---|---|---|
-| Train | 13.98 | 11,637 | 101,537 | 13,165 |
-| Test  | 3.53  | 2,910  | 25,662  | 3,315  |
-
-The full dataset is not redistributed in this repo. Download it from the
-[CoVoST release page](https://github.com/facebookresearch/covost) and arrange
-it as:
+## Pipeline
 
 ```
-data/
-├── train/{audio,transcripts,translations}/
-└── test/{audio,transcripts,translations}/
+Audio ──► ASR (wav2vec2-large-960h) ──► T5 correction ──► MarianMT en→zh ──► WER / CER / METEOR
 ```
 
-Each split expects `<name>.mp3` audio files paired with `<name>.txt`
-transcript and translation files sharing the same base filename.
+| Stage | Model / tool | Notes |
+|---|---|---|
+| ASR | `facebook/wav2vec2-large-960h` | greedy CTC decoding, audio resampled to 16 kHz mono |
+| Correction | `t5-base`, task prefix `"fix ASR errors: "` | fine-tuned on (ASR output → reference transcript) pairs from the train split |
+| Translation | `Helsinki-NLP/opus-mt-en-zh` | the same model translates raw and corrected text, so the comparison is fair |
+| Evaluation | WER, CER (edit distance); METEOR with `jieba` tokenisation | METEOR chosen over BLEU because it handles Chinese synonyms and word order better |
 
-## Installation
+## Evaluation design
 
-```bash
-git clone https://github.com/<your-username>/t5-lev-asr-correction.git
-cd t5-lev-asr-correction
-pip install -r requirements.txt
-```
+- **Held-out test set.** The 80/20 train/test split is fixed before training. T5 is trained only on the train split, and the reference transcripts of the test split are used only for scoring.
+- **Same translator for both arms.** Raw ASR and corrected text go through the same MarianMT model, so the METEOR difference comes from the correction step alone.
+- **Two levels of metrics.** WER and CER answer "is the transcript closer to the reference?". METEOR answers "does that help the task we actually care about?".
 
-`requirements.txt`:
-```
-torch
-torchaudio
-transformers
-python-Levenshtein
-nltk
-jieba
-```
+## Error analysis: what kind of errors does ASR make?
 
-## Usage
-
-Open `notebook/asr_correction_translation_pipeline.ipynb` in Jupyter and run
-the cells in order. Update the dataset paths in the "Load Training and Test
-Data" section to point at your local `data/train` and `data/test` folders,
-then run through training, correction, translation, and evaluation.
-
-```bash
-jupyter notebook notebook/asr_correction_translation_pipeline.ipynb
-```
-
-## Method Summary
-
-**Similarity filtering.** To avoid "false-positive" error pairs (e.g. tagging
-`there`→`the` as an error when both are valid words in other contexts), word
-pairs are only treated as correctable ASR errors when:
-- the ASR output and reference have the same word count for that utterance, and
-- their Levenshtein similarity falls strictly between 0.75 and 1.0, and
-- they aren't simple suffix variants (`-ing`, `-er`, `-ed`, `-s`).
+Before modelling, ASR outputs were compared word by word with the references. This was done only for utterances where both have the same number of words. Each word pair gets a normalised Levenshtein similarity:
 
 $$\text{similarity} = 1 - \frac{\text{Levenshtein distance}}{\max(\text{len}_1, \text{len}_2)}$$
 
-**Correction model.** `T5ForConditionalGeneration` (t5-base) is fine-tuned
-with the task prefix `"fix ASR errors: "`, using AdamW (lr = 3e-5), batch
-size 8, 10 epochs, gradient clipping at 1.0.
+Pairs with **0.75 < similarity < 1** that are not simple suffix variants (`-ing`, `-er`, `-ed`, `-s`) are logged as near-miss errors, for example misspellings and homophone-like confusions such as `ware → way`. This shows which errors are near-misses (spelling, homophones) that a text-rewriting model can realistically fix, as opposed to errors that need the audio.
 
-**Evaluation metrics.** WER and CER (edit-distance-based) for ASR/correction
-quality; METEOR (with a fragmentation penalty, γ=0.5, β=3.0) for translation
-quality, using `jieba` for Chinese tokenization.
+*In this notebook, the similarity filter is used for analysis only. It logs and counts error pairs, but it does not select training data, and correction at inference is not gated by it.*
 
-## Limitations & Future Work
+## Training setup
 
-- Trained on a small (1/20) subset of CoVoST due to compute constraints (CPU-only, 8GB RAM); results may not generalize to full-scale, noisier, or accented data.
-- Doesn't yet account for regional-accent variation present in the underlying dataset.
-- Future directions: scaling to the full dataset and additional language pairs, incorporating multi-task/reinforcement learning for longer and more complex sentences, and exploring dictionary-constrained correction to reduce dependence on reference transcripts.
+- `T5ForConditionalGeneration` (`t5-base`)
+- AdamW, learning rate 3e-5, batch size 8, 10 epochs, gradient clipping 1.0
+- Max length 128 tokens
+- Decoding: beam search (4 beams), `no_repeat_ngram_size=2`, and a small list of banned tokens to stop T5 from emitting artefacts of its pre-training tasks (such as "english" or ":")
+
+## Data
+
+A 1/20 subset of [CoVoST](https://github.com/facebookresearch/covost) (English→Chinese), split 80/20:
+
+| Split | Hours | Utterances | English words | Chinese chars |
+|---|---|---|---|---|
+| Train | 13.98 | 11,637 | 101,537 | 13,165 |
+| Test | 3.53 | 2,910 | 25,662 | 3,315 |
+
+The audio is not redistributed here. Download it from the CoVoST release and arrange it as:
+
+```
+data/CoVoST/small/
+├── train/{audio,transcripts,translations}/   # <name>.mp3 + <name>.txt
+└── test/{audio,transcripts,translations}/
+```
+
+## Reproduce
+
+```bash
+git clone https://github.com/jinjiayin47/T5-ASR-Correction.git
+cd T5-ASR-Correction
+pip install -r requirements.txt
+export DATA_ROOT=./data/CoVoST/small     # or edit the Config cell
+jupyter notebook asr_correction_pipeline.ipynb
+```
+
+Run the cells top to bottom: load models, run ASR on train and test, fine-tune T5, then evaluate.
+
+## Limitations and what I would do differently
+
+- **No validation split.** The number of epochs (10) was fixed in advance. I would hold out part of the train split for early stopping and model selection.
+- **Single run.** The results come from one training run with no confidence intervals. I would report the mean and spread over several seeds, plus a paired bootstrap on the per-utterance metric differences.
+- **Small data, CPU only.** The experiments used 1/20 of CoVoST on a CPU with 8 GB of RAM, so the results may not hold for the full dataset or for more accented and noisier speech.
+- **Over-correction is not measured separately.** I would add a breakdown of how often correct ASR words are changed, versus how often wrong words are fixed.
+- **Tokenizer/model mismatch.** The tokenizer is loaded from `t5-small` and the model from `t5-base`. They share the same vocabulary, so this works, but both should be loaded from the same checkpoint.
 
 ## Citation
-
-If you use this work, please cite the thesis:
 
 ```
 Yin, J. (2025). Research on Joint Optimization Method for Speech Translation
@@ -153,9 +108,4 @@ Based on Dynamic Error Correction Enhancement. Undergraduate thesis,
 Shanghai Normal University.
 ```
 
-## Acknowledgments
-
-Thesis advisor: Liu Yuan, Shanghai Normal University, School of Business.
-Built on [Wav2Vec2](https://arxiv.org/abs/2006.11477),
-[T5](https://arxiv.org/abs/1910.10683), and
-[MarianMT](https://aclanthology.org/P18-4020/).
+Built on [wav2vec 2.0](https://arxiv.org/abs/2006.11477), [T5](https://arxiv.org/abs/1910.10683) and [MarianMT](https://aclanthology.org/P18-4020/).
